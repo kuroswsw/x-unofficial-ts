@@ -1,0 +1,10 @@
+node_modules/
+dist/
+# アプリ本体と、そこから抽出したX社のGraphQL文書は公開リポジトリに含めない
+*.apk
+*.xapk
+operations*.json
+!src/**/operations*.json
+# 認証情報
+session*.json
+.env
