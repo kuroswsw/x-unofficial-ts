@@ -5,3 +5,8 @@ export { loadOperations, operationsFromStrings, getOperation, type Operation, ty
 export { oauth1Header, percentEncode, type OAuth1Credentials } from './oauth1.js';
 export { readZip, dexStrings, dexFilesFrom } from './apk.js';
 export * from './errors.js';
+export { XWebClient, WEB_API, type XWebClientOptions } from './web/client.js';
+export { captureWebSession, type CaptureOptions } from './web/capture.js';
+export { operationsFromBundle } from './web/bundle.js';
+export { importHar, type HarImport } from './web/har.js';
+export type { WebSession, WebOperation, WebOperationSet } from './web/types.js';

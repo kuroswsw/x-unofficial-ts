@@ -60,3 +60,74 @@ test('login stops on device/human verification subtasks', async () => {
   const http = new HttpClient({ bearerToken: 'b' }, newSession(), undefined, fetch);
   await assert.rejects(login(http, { identifier: 'me', password: 'pw' }), LoginChallengeError);
 });
+
+import { operationsFromBundle } from '../web/bundle.js';
+import { XWebClient } from '../web/client.js';
+
+test('operationsFromBundle parses queryId/operationName/metadata', () => {
+  const js = 'e.exports={queryId:"abc-123",operationName:"UserByScreenName",operationType:"query",metadata:{featureSwitches:["f1","f2"],fieldToggles:["t1"]}};x={queryId:"m1",operationName:"CreateTweet",operationType:"mutation"}';
+  const ops = operationsFromBundle(js);
+  assert.deepEqual(ops[0], { queryId: 'abc-123', name: 'UserByScreenName', kind: 'query', featureSwitches: ['f1', 'f2'], fieldToggles: ['t1'] });
+  assert.equal(ops[1]!.kind, 'mutation');
+});
+
+test('XWebClient sends GET for queries with features and csrf header', async () => {
+  let seen: { url: string; init?: RequestInit } | undefined;
+  const f = (async (url: unknown, init?: RequestInit) => {
+    seen = { url: String(url), init };
+    return new Response(JSON.stringify({ data: { ok: 1 } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: 'auth_token=A; ct0=C', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { UserByScreenName: { name: 'UserByScreenName', queryId: 'Q', kind: 'query', featureSwitches: ['f1'], fieldToggles: [] } }, featureValues: { f1: true }, observed: {} },
+    fetch: f,
+  });
+  assert.deepEqual(await x.userByScreenName('X'), { ok: 1 });
+  const u = new URL(seen!.url);
+  assert.equal(u.pathname, '/i/api/graphql/Q/UserByScreenName');
+  assert.deepEqual(JSON.parse(u.searchParams.get('features')!), { f1: true });
+  assert.equal((seen!.init!.headers as any)['x-csrf-token'], 'C');
+});
+
+import { importHar } from '../web/har.js';
+
+test('importHar extracts session, request shape and Relay ids; client replays that shape', async () => {
+  const har = {
+    log: {
+      entries: [
+        {
+          request: {
+            method: 'POST',
+            url: 'https://x.com/i/api/graphql/ID1/UserByScreenName',
+            headers: [
+              { name: 'authorization', value: 'Bearer BB' },
+              { name: 'cookie', value: 'auth_token=AT; ct0=CT; twid=u%3D42' },
+              { name: 'x-client-transaction-id', value: 'SHOULD-NOT-BE-KEPT' },
+              { name: 'user-agent', value: 'UA' },
+            ],
+            postData: { text: JSON.stringify({ id: 'ID1', variables: { screen_name: 'a' }, features: { f: true } }) },
+          },
+          response: { status: 200 },
+        },
+        {
+          request: { method: 'GET', url: 'https://abs.twimg.com/x-web/x-web/abc.js', headers: [] },
+          response: { status: 200, content: { text: 'w={id:`ZZZZZZZZZZZZZZZZZZZZZZ`,name:`useFollowMutation`}' } },
+        },
+      ],
+    },
+  };
+  const r = importHar(har as any);
+  assert.equal(r.session?.userId, '42');
+  assert.equal(r.session?.ct0, 'CT');
+  assert.ok(!JSON.stringify(r).includes('SHOULD-NOT-BE-KEPT'));
+  assert.deepEqual(r.ops.operations.UserByScreenName!.request, { method: 'POST', url: 'https://x.com/i/api/graphql/ID1/UserByScreenName', keys: ['id', 'variables', 'features'] });
+  assert.equal(r.ops.operations.useFollowMutation!.kind, 'mutation');
+
+  let body: any;
+  const f = (async (_u: unknown, init?: RequestInit) => {
+    body = JSON.parse(String(init!.body));
+    return new Response(JSON.stringify({ data: {} }), { status: 200 });
+  }) as typeof fetch;
+  await new XWebClient({ session: r.session!, operations: r.ops, fetch: f }).userByScreenName('b');
+  assert.deepEqual(body, { id: 'ID1', variables: { screen_name: 'b' }, features: { f: true } });
+});

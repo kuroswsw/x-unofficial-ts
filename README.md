@@ -101,6 +101,42 @@ const x = new XClient({ app, operations: 'operations.json', session: XClient.loa
 
 それ以外は `x.graphql(name, variables)` と `x.rest(path, opts)` で呼べます。
 
+## Web 版（ブラウザのログイン状態を使う）
+
+Android 版のログインは公式アプリの認証情報が必要なため、実用上はこちらを使います。パスワードはライブラリを通りません。
+
+1. 普段のブラウザで x.com に**手動で**ログインし、F12 → Network タブを開いた状態で、ホーム・プロフィール・いいね欄・検索などを開く
+2. Network タブで「Export HAR (with sensitive data)」を選び、`x.com.har` として保存
+3. 取り込む（`web-session.json` と `web-operations.json` ができる。どちらも gitignore 済み）
+
+```bash
+node dist/cli/web.js import-har x.com.har   # 取り込んだら HAR は削除する
+node dist/cli/web.js check                  # 読み取り専用の動作確認
+```
+
+```ts
+import { XWebClient } from 'x-unofficial-ts';
+const x = new XWebClient({ session: 'web-session.json', operations: 'web-operations.json' });
+await x.userByScreenName('X');
+```
+
+- HAR に記録されたリクエストの URL・メソッド・パラメータ構成をそのまま再現します。x.com のクライアントが変わっても、HAR を取り直せば追従できます。
+- `x-client-transaction-id` などのリクエストごとの bot 判定ヘッダーは記録も生成もしません。それを要求する操作は失敗します。
+- `capture`（自動操作の Edge を開く方式）も残していますが、自動操作ブラウザからのログインは X に一時制限されることがあります。
+
+### 実サーバーでの確認結果（Web 版、2026-12-03、読み取りのみ）
+
+| メソッド | 結果 |
+| --- | --- |
+| `me`（Viewer）/ `userByScreenName` / `userTweets` / `homeTimeline` / `latestTimeline` / `following` / `bookmarks` | ✓ |
+| `userLikes`（自分） | ✓ |
+| `userLikes`（他人） | ✓ ただし中身は空（いいね非公開化のため） |
+| `search` / `followers` | ✗ 404。`x-client-transaction-id` が必須で、本ライブラリは生成しない |
+| `userById` | ✗ Cloudflare の 403 でブロック |
+| REST `/1.1/account/settings.json` | ✗ 404（Web セッションでは廃止。`me()` は Viewer に変更） |
+
+書き込み系（投稿・いいね等）は未確認です。
+
 ## 未検証の点
 
 静的解析（dex の文字列テーブル）だけで作っており、実機の通信はまだキャプチャしていません。次の点は実通信で確認が必要です。

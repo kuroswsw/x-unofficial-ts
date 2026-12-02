@@ -8,3 +8,9 @@ operations*.json
 # 認証情報
 session*.json
 .env
+
+# Web capture
+web-session.json
+web-operations.json
+.x-browser-profile/
+*.har
