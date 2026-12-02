@@ -135,7 +135,9 @@ await x.userByScreenName('X');
 | `userById` | ✗ Cloudflare の 403 でブロック |
 | REST `/1.1/account/settings.json` | ✗ 404（Web セッションでは廃止。`me()` は Viewer に変更） |
 
-書き込み系（投稿・いいね等）は未確認です。
+| `tweet` | ✗ HTTP 200 だが投稿されない（ツイートもエラーも返らない）。`x-client-transaction-id` が必要とみられる。現在は例外を投げる |
+
+いいね・リポスト・フォローなどその他の書き込み系は未確認です。投稿と同じ理由で失敗する可能性が高いです。
 
 ## 未検証の点
 

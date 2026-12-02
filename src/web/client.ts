@@ -10,6 +10,10 @@ export interface XWebClientOptions {
   fetch?: typeof fetch;
 }
 
+/** True if `v` contains at least one non-null, non-object leaf (i.e. real data, not `{}` / `{a:{}}` / `{a:null}`). */
+const hasValue = (v: unknown): boolean =>
+  v !== null && v !== undefined && (typeof v !== 'object' || Object.values(v as object).some(hasValue));
+
 const load = <T>(v: T | string): T => (typeof v === 'string' ? (JSON.parse(readFileSync(v, 'utf8')) as T) : v);
 
 /**
@@ -103,7 +107,8 @@ export class XWebClient {
     } else {
       res = await this.send(url, { method: 'POST', body: JSON.stringify(parts) });
     }
-    if (res.errors?.length && !res.data) throw new XApiError(res.errors.map(e => `${e.code ?? ''} ${e.message}`.trim()).join('; '), 200, res);
+    // X often answers 200 with `errors` and an empty `data` (e.g. a rejected post), so treat that as a failure too.
+    if (res.errors?.length && !hasValue(res.data)) throw new XApiError(res.errors.map(e => `${e.code ?? ''} ${e.message}`.trim()).join('; '), 200, res);
     return res.data as T;
   }
 
@@ -176,8 +181,9 @@ export class XWebClient {
 
   // ---- write --------------------------------------------------------------
 
-  tweet(text: string, opts: { replyTo?: string; quoteUrl?: string } = {}) {
-    return this.graphql('CreateTweet', {
+  /** Posts a tweet and returns its id. Throws if X accepted the request but created nothing. */
+  async tweet(text: string, opts: { replyTo?: string; quoteUrl?: string } = {}): Promise<{ id: string; raw: any }> {
+    const raw = await this.graphql('CreateTweet', {
       tweet_text: text,
       dark_request: false,
       media: { media_entities: [], possibly_sensitive: false },
@@ -185,6 +191,9 @@ export class XWebClient {
       ...(opts.replyTo ? { reply: { in_reply_to_tweet_id: opts.replyTo, exclude_reply_user_ids: [] } } : {}),
       ...(opts.quoteUrl ? { attachment_url: opts.quoteUrl } : {}),
     });
+    const id = raw?.create_tweet?.tweet_results?.result?.rest_id ?? raw?.notetweet_create?.tweet_results?.result?.rest_id;
+    if (!id) throw new XApiError('CreateTweet returned no tweet (the post was not created)', 200, raw);
+    return { id, raw };
   }
   deleteTweet(tweetId: string) {
     return this.graphql('DeleteTweet', { tweet_id: tweetId, dark_request: false });

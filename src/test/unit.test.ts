@@ -131,3 +131,14 @@ test('importHar extracts session, request shape and Relay ids; client replays th
   await new XWebClient({ session: r.session!, operations: r.ops, fetch: f }).userByScreenName('b');
   assert.deepEqual(body, { id: 'ID1', variables: { screen_name: 'b' }, features: { f: true } });
 });
+
+test('XWebClient.tweet throws when X returns 200 with errors and no tweet', async () => {
+  const f = (async () =>
+    new Response(JSON.stringify({ data: { create_tweet: {} }, errors: [{ code: 226, message: 'automated' }] }), { status: 200 })) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  await assert.rejects(x.tweet('hi'), /226 automated/);
+});
