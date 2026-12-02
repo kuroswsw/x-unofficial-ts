@@ -110,6 +110,22 @@ export class XClient {
   conversation(tweetId: string, cursor?: string) {
     return this.graphql('ConversationTimeline', { postId: tweetId, cursor });
   }
+  /** Users who liked a post. Likes are private on X, so this likely only works for your own posts. */
+  likers(tweetId: string, count = 20, cursor?: string) {
+    return this.graphql('FavouritersTimelineQuery', { postId: tweetId, count, cursor });
+  }
+  reposters(tweetId: string, count = 20, cursor?: string) {
+    return this.graphql('RepostersTimelineQuery', { postId: tweetId, count, cursor });
+  }
+  editHistory(tweetId: string, count = 20, cursor?: string) {
+    return this.graphql('EditHistoryTimeline', { rest_id: tweetId, count, cursor });
+  }
+  dislike(tweetId: string) {
+    return this.graphql('DislikePost', { post_id: tweetId });
+  }
+  undoDislike(tweetId: string) {
+    return this.graphql('UndoDislikePost', { post_id: tweetId });
+  }
 
   // ---- users --------------------------------------------------------------
 
@@ -127,6 +143,21 @@ export class XClient {
   }
   userTweets(userId: string, count = 20, cursor?: string) {
     return this.graphql('UserWithProfileTweetsQueryV2', { rest_id: userId, count, cursor });
+  }
+
+  /**
+   * A user's Likes tab. Defaults to the logged-in user. Likes are private on X
+   * since June 2024, so other users' ids will likely return nothing.
+   */
+  userLikes(userId: string | undefined = this.session.userId, count = 20, cursor?: string) {
+    return this.graphql('UserProfileFavoritesTimelineQuery', { rest_id: userId, count, cursor });
+  }
+  userReposts(userId: string, count = 20, cursor?: string) {
+    return this.graphql('UserProfileRepostsTimelineQuery', { rest_id: userId, count, cursor });
+  }
+  /** People you follow who follow this user. */
+  friendsFollowing(userId: string, count = 20, cursor?: string) {
+    return this.graphql('GetFriendsFollowingTimeline', { rest_id: userId, count, cursor });
   }
 
   // ---- timelines ----------------------------------------------------------

@@ -87,9 +87,17 @@ const x = new XClient({ app, operations: 'operations.json', session: XClient.loa
 | `getUsersByIds` / `getUsersByScreenNames` | `GetUsersByIds` / `GetUsersByScreenNameForXChat` |
 | `follow` / `unfollow` | `FollowUser` / `UnfollowUser` |
 | `userTweets(userId)` | `UserWithProfileTweetsQueryV2` |
+| `userLikes(userId?)` ※ | `UserProfileFavoritesTimelineQuery` |
+| `userReposts(userId)` | `UserProfileRepostsTimelineQuery` |
+| `friendsFollowing(userId)` | `GetFriendsFollowingTimeline` |
+| `likers(id)` ※ / `reposters(id)` | `FavouritersTimelineQuery` / `RepostersTimelineQuery` |
+| `editHistory(id)` | `EditHistoryTimeline` |
+| `dislike` / `undoDislike` | `DislikePost` / `UndoDislikePost` |
 | `homeTimeline` / `latestTimeline` | `HomeTimeline` / `HomeTimelineLatest` |
 | `search(q, {type})` | `SearchTimelineQuery` |
 | `notifications` | `NotificationTimelineQuery` |
+
+※ X は 2024年6月にいいねを非公開化しています。`userLikes` は自分のID、`likers` は自分の投稿でしか結果が返らない可能性が高いです（未検証）。
 
 それ以外は `x.graphql(name, variables)` と `x.rest(path, opts)` で呼べます。
 
