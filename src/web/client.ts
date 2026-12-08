@@ -9,6 +9,42 @@ export interface XWebClientOptions {
   session: WebSession | string;
   operations: WebOperationSet | string;
   fetch?: typeof fetch;
+  /**
+   * Extra attempts for mutating (POST) operations that X rejects with 226
+   * "This request looks like it might be automated". That rejection is
+   * intermittent (the same request succeeds seconds later), so it is retried
+   * with growing backoff (5s, 10s, 20s, ...). Default 3, i.e. up to 4 attempts.
+   */
+  retries?: number;
+  /** Base delay in ms for the 226 retry backoff (doubles per attempt). Default 5000. */
+  retryBaseDelayMs?: number;
+  /**
+   * Invoked when a mutating call is rejected with 344 "daily limit". That
+   * limit is per-session, so re-logging in clears it: the callback should
+   * obtain a fresh session (e.g. run a browser login script that rewrites the
+   * session file). If the session was loaded from a file path the client
+   * reloads that file automatically afterwards; alternatively the callback
+   * may return a `WebSession` object to use directly. Without this hook a
+   * 344 is thrown as-is.
+   */
+  relogin?: () => Promise<WebSession | void> | WebSession | void;
+  /**
+   * Wait this long (ms) before a re-login; the wait doubles after each
+   * re-login that is itself rejected with 344 (60s, 120s, 240s). Hitting the
+   * 344 limit puts a cooldown on the account itself: fresh sessions created
+   * for several minutes after the 344 are also rejected (observed 2026-12-08/09:
+   * sessions at +1.5/+3/+4 min were 344, one at +5 min posted fine). Default 60000.
+   */
+  reloginDelayMs?: number;
+  /**
+   * Delay between CreateTweet attempts that X silently rejected (200 + empty
+   * `tweet_results`). A fresh session rejects its first 1-4 calls while it
+   * warms up; an exhausted session rejects every call, which is how the
+   * per-session limit often presents itself instead of an explicit 344.
+   * After 5 consecutive silent rejections the client re-logs in (if a
+   * `relogin` hook is set) and retries. Default 3000.
+   */
+  silentRetryDelayMs?: number;
 }
 
 /** True if `v` contains at least one non-null, non-object leaf (i.e. real data, not `{}` / `{a:{}}` / `{a:null}`). */
@@ -16,6 +52,12 @@ const hasValue = (v: unknown): boolean =>
   v !== null && v !== undefined && (typeof v !== 'object' || Object.values(v as object).some(hasValue));
 
 const load = <T>(v: T | string): T => (typeof v === 'string' ? (JSON.parse(readFileSync(v, 'utf8')) as T) : v);
+
+/** True when a GraphQL response (or error body) carries a 226 "automated" or 344 "daily limit" authorization error. */
+const hasErrorCode = (body: unknown, code: number): boolean =>
+  !!body && typeof body === 'object' && ((body as { errors?: { code?: number }[] }).errors?.some(e => e.code === code) ?? false);
+const is226 = (body: unknown): boolean => hasErrorCode(body, 226);
+const is344 = (body: unknown): boolean => hasErrorCode(body, 344);
 
 /**
  * Client for the x.com web app's private API, authenticated with your own
@@ -27,11 +69,28 @@ export class XWebClient {
   readonly session: WebSession;
   readonly ops: WebOperationSet;
   private readonly fetchImpl: typeof fetch;
+  private readonly retries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly relogin?: () => Promise<WebSession | void> | WebSession | void;
+  private readonly reloginDelayMs: number;
+  private readonly silentRetryDelayMs: number;
+  private readonly sessionPath?: string;
 
   constructor(opts: XWebClientOptions) {
     this.session = load(opts.session);
     this.ops = load(opts.operations);
     this.fetchImpl = opts.fetch ?? fetch;
+    this.retries = opts.retries ?? 3;
+    this.retryBaseDelayMs = opts.retryBaseDelayMs ?? 5000;
+    this.relogin = opts.relogin;
+    this.reloginDelayMs = opts.reloginDelayMs ?? 60000;
+    this.silentRetryDelayMs = opts.silentRetryDelayMs ?? 3000;
+    this.sessionPath = typeof opts.session === 'string' ? opts.session : undefined;
+  }
+
+  /** Re-read the session file after a re-login rewrote it. */
+  private reloadSession() {
+    if (this.sessionPath) Object.assign(this.session, load(this.sessionPath));
   }
 
   headers(): Record<string, string> {
@@ -114,7 +173,7 @@ export class XWebClient {
       values.fieldToggles ??= {};
       return this.send<Res>(new URL(req.url), { method: 'POST', body: JSON.stringify(pick(keys)) });
     };
-    let res: Res;
+    let res!: Res;
     if (req.method === 'GET') {
       for (const [k, v] of Object.entries(pick(req.keys))) url.searchParams.set(k, typeof v === 'string' ? v : JSON.stringify(v));
       try {
@@ -127,7 +186,42 @@ export class XWebClient {
         else throw e;
       }
     } else {
-      res = await doPost(req.keys);
+      // Mutating calls can be rejected with 226 "This request looks like it
+      // might be automated" (intermittent: the identical request succeeds
+      // seconds later, observed 2026-12-08) or 344 "daily limit"
+      // (per-session: re-logging in clears it, observed 2026-12-08 — but a
+      // fresh session created immediately after the 344 is rejected too, so
+      // wait a bit before re-logging in). Retry 226 with growing backoff;
+      // hand 344 to the optional `relogin` hook.
+      let relogins = 0;
+      for (let attempt = 0; ; attempt++) {
+        const exhausted = attempt >= this.retries;
+        let body: unknown;
+        let thrown: XApiError | undefined;
+        try {
+          res = await doPost(req.keys);
+          body = res;
+        } catch (e) {
+          if (!(e instanceof XApiError) || (!is226(e.body) && !is344(e.body))) throw e;
+          thrown = e;
+          body = e.body;
+        }
+        if (!is226(body) && !is344(body)) break;
+        if (is344(body)) {
+          if (!this.relogin || relogins >= 3)
+            throw thrown ?? new XApiError('344 daily limit (pass a `relogin` hook to re-login automatically)', 200, body);
+          relogins++;
+          const delay = this.reloginDelayMs * 2 ** (relogins - 1); // 60s, 120s, 240s
+          console.error(`[XWebClient] 344 daily limit: re-login ${relogins}/3 in ${delay}ms`);
+          await new Promise(r => setTimeout(r, delay));
+          const fresh = await this.relogin();
+          if (fresh) Object.assign(this.session, fresh);
+          else this.reloadSession();
+          continue;
+        }
+        if (exhausted) break;
+        await new Promise(r => setTimeout(r, this.retryBaseDelayMs * 2 ** attempt));
+      }
     }
     // X often answers 200 with `errors` and an empty `data` (e.g. a rejected post), so treat that as a failure too.
     if (res.errors?.length && !hasValue(res.data)) throw new XApiError(res.errors.map(e => `${e.code ?? ''} ${e.message}`.trim()).join('; '), 200, res);
@@ -209,19 +303,41 @@ export class XWebClient {
 
   // ---- write --------------------------------------------------------------
 
-  /** Posts a tweet and returns its id. Throws if X accepted the request but created nothing. */
+  /**
+   * Posts a tweet and returns its id. X silently rejects (200 + empty
+   * `tweet_results`) the first 1-4 CreateTweet calls of a fresh session
+   * while it warms up, and *every* call of an exhausted one — that is how
+   * the per-session limit often presents itself instead of an explicit 344.
+   * So: retry up to 5 times; if the rejections persist, re-login once (via
+   * the `relogin` hook, after `reloginDelayMs`) and retry. Throws if X
+   * accepted the request but created nothing.
+   */
   async tweet(text: string, opts: { replyTo?: string; quoteUrl?: string } = {}): Promise<{ id: string; raw: any }> {
-    const raw = await this.graphql('CreateTweet', {
+    const variables = {
       tweet_text: text,
       dark_request: false,
       media: { media_entities: [], possibly_sensitive: false },
       semantic_annotation_ids: [],
       ...(opts.replyTo ? { reply: { in_reply_to_tweet_id: opts.replyTo, exclude_reply_user_ids: [] } } : {}),
       ...(opts.quoteUrl ? { attachment_url: opts.quoteUrl } : {}),
-    });
-    const id = raw?.create_tweet?.tweet_results?.result?.rest_id ?? raw?.notetweet_create?.tweet_results?.result?.rest_id;
-    if (!id) throw new XApiError('CreateTweet returned no tweet (the post was not created)', 200, raw);
-    return { id, raw };
+    };
+    let last: XApiError | undefined;
+    for (let relogins = 0; ; relogins++) {
+      for (let t = 0; t < 5; t++) {
+        const raw = await this.graphql('CreateTweet', variables); // 226/344 are handled inside graphql()
+        const id = raw?.create_tweet?.tweet_results?.result?.rest_id ?? raw?.notetweet_create?.tweet_results?.result?.rest_id;
+        if (id) return { id, raw };
+        last = new XApiError('CreateTweet returned no tweet (the post was not created)', 200, raw);
+        if (t < 4) await new Promise(r => setTimeout(r, this.silentRetryDelayMs));
+      }
+      // 5 silent rejections in a row: the session is exhausted, not warming up.
+      if (!this.relogin || relogins >= 1) throw last!;
+      console.error('[XWebClient] CreateTweet silently rejected 5x: re-logging in');
+      await new Promise(r => setTimeout(r, this.reloginDelayMs));
+      const fresh = await this.relogin();
+      if (fresh) Object.assign(this.session, fresh);
+      else this.reloadSession();
+    }
   }
   deleteTweet(tweetId: string) {
     return this.graphql('DeleteTweet', { tweet_id: tweetId, dark_request: false });

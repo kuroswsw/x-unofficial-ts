@@ -223,8 +223,138 @@ test('XWebClient.tweet throws when X returns 200 with errors and no tweet', asyn
     session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
     operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
     fetch: f,
+    retries: 0,
   });
   await assert.rejects(x.tweet('hi'), /226 automated/);
+});
+
+test('XWebClient retries 226 "automated" on mutations and succeeds when it clears', async () => {
+  let calls = 0;
+  const f = (async () => {
+    calls++;
+    if (calls < 3) return new Response(JSON.stringify({ data: {}, errors: [{ code: 226, message: 'automated' }] }), { status: 200 });
+    return new Response(JSON.stringify({ data: { create_tweet: { tweet_results: { result: { rest_id: '123' } } } } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    retries: 3,
+    retryBaseDelayMs: 1,
+  });
+  const r = await x.tweet('hi');
+  assert.equal(r.id, '123');
+  assert.equal(calls, 3);
+});
+
+test('XWebClient re-logs in on 344 "daily limit" and retries the mutation', async () => {
+  let calls = 0;
+  let relogins = 0;
+  const f = (async () => {
+    calls++;
+    if (calls === 1) return new Response(JSON.stringify({ data: {}, errors: [{ code: 344, message: 'daily limit' }] }), { status: 200 });
+    return new Response(JSON.stringify({ data: { create_tweet: { tweet_results: { result: { rest_id: '456' } } } } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    reloginDelayMs: 1,
+    relogin: async () => {
+      relogins++;
+      return { bearerToken: 'B', authToken: 'A2', ct0: 'C2', cookieHeader: 'auth_token=A2; ct0=C2', userAgent: 'UA', capturedAt: '' };
+    },
+  });
+  const r = await x.tweet('hi');
+  assert.equal(r.id, '456');
+  assert.equal(relogins, 1);
+  assert.equal(calls, 2);
+  assert.equal(x.session.authToken, 'A2');
+});
+
+test('XWebClient re-logs in at most 3 times on a persistent 344, then throws', async () => {
+  let relogins = 0;
+  const f = (async () =>
+    new Response(JSON.stringify({ data: {}, errors: [{ code: 344, message: 'daily limit' }] }), { status: 200 })) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    reloginDelayMs: 1,
+    relogin: () => {
+      relogins++;
+    },
+  });
+  await assert.rejects(x.tweet('hi'), /344 daily limit/);
+  assert.equal(relogins, 3);
+});
+
+test('XWebClient.tweet rides out fresh-session warm-up silent rejections', async () => {
+  let calls = 0;
+  const f = (async () => {
+    calls++;
+    return calls < 3
+      ? new Response(JSON.stringify({ data: { create_tweet: { tweet_results: {} } } }), { status: 200 })
+      : new Response(JSON.stringify({ data: { create_tweet: { tweet_results: { result: { rest_id: '789' } } } } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    silentRetryDelayMs: 1,
+  });
+  const r = await x.tweet('hi');
+  assert.equal(r.id, '789');
+  assert.equal(calls, 3);
+});
+
+test('XWebClient.tweet re-logs in after 5 persistent silent rejections and succeeds', async () => {
+  let calls = 0;
+  let relogins = 0;
+  const f = (async () => {
+    calls++;
+    if (relogins === 0) return new Response(JSON.stringify({ data: { create_tweet: { tweet_results: {} } } }), { status: 200 });
+    return new Response(JSON.stringify({ data: { create_tweet: { tweet_results: { result: { rest_id: '789' } } } } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    silentRetryDelayMs: 1,
+    reloginDelayMs: 1,
+    relogin: () => {
+      relogins++;
+    },
+  });
+  const r = await x.tweet('hi');
+  assert.equal(r.id, '789');
+  assert.equal(relogins, 1);
+  assert.equal(calls, 6); // 5 silent rejections, then success on the fresh session
+});
+
+test('XWebClient.tweet throws after 5 silent rejections without a relogin hook', async () => {
+  let calls = 0;
+  const f = (async () =>
+    (calls++, new Response(JSON.stringify({ data: { create_tweet: { tweet_results: {} } } }), { status: 200 }))) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+    silentRetryDelayMs: 1,
+  });
+  await assert.rejects(x.tweet('hi'), /returned no tweet/);
+  assert.equal(calls, 5);
+});
+
+test('XWebClient throws 344 as-is without a relogin hook', async () => {
+  const f = (async () =>
+    new Response(JSON.stringify({ data: {}, errors: [{ code: 344, message: 'daily limit' }] }), { status: 200 })) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateTweet: { name: 'CreateTweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  await assert.rejects(x.tweet('hi'), /344 daily limit/);
 });
 
 import { textFor } from '../login.js';
