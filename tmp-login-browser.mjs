@@ -1,12 +1,15 @@
 // Fresh web login using a REAL browser via playwright-core.
 // Logs the account in from a clean profile so we get a brand-new session
-// (auth_token / ct0 / twid), then saves it to web-session-new.json.
+// (auth_token / ct0 / twid), then saves it per account to
+// web-session-<name>.json (name = X_NAME || X_ID || u<userId>) and records
+// it in the sessions.json index. Several accounts can coexist.
 //
 // Two modes:
 //
 // 1) Auto-fill (default): the script types username/password itself.
 //   $env:X_ID='...'; $env:X_PASSWORD='...'
 //   $env:X_2FA='123456'          # only if the account has 2FA on
+//   $env:X_NAME='...'            # optional account label for the session file
 //   $env:X_HEADLESS='1'          # optional, default is headed (so you can watch / help)
 //   node tmp-login-browser.mjs
 //
@@ -16,12 +19,15 @@
 //   X_REMOTE=1 node tmp-login-browser.mjs
 //   $env:X_PORT='8377'           # optional, default 8377
 //   $env:X_HOST='https://vps.example.com'  # optional: printed as the access URL
+//   $env:X_NAME='...'            # recommended: the account label (X_ID is not known here)
 //   (X_ID/X_PASSWORD not needed; the human does the typing. Reaches the
 //    10-minute wait for a human, then saves the session and exits.)
 //
 // Both modes: X_BROWSER overrides the browser executable (VPS: X_BROWSER=/usr/bin/chromium).
+// X_SESSION_BASE points at a base session file (HAR import) for the web bearer
+// token; it is optional (a built-in fallback is used when it is missing).
 import { chromium } from 'playwright-core';
-import { writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 
@@ -230,25 +236,45 @@ if (!ok) {
 
 if (!ok) { console.log('FAILED to log in'); await ctx.close(); process.exit(1); }
 
-// Save the fresh session.
+// Save the fresh session per account: web-session-<name>.json
+// (name = X_NAME || X_ID || u<userId> — in remote mode X_ID is unknown, so
+// pass X_NAME to get a meaningful label).
 const cs = await cookies();
 const by = n => cs.find(c => c.name === n)?.value;
 const cookieHeader = cs.map(c => `${c.name}=${c.value}`).join('; ');
-const old = JSON.parse(readFileSync('web-session.json', 'utf8'));
+const userId = /u(?:%3D|=)(\d+)/.exec(by('twid') ?? '')?.[1];
+const name = process.env.X_NAME || ID || (userId ? `u${userId}` : 'unknown');
+// The base file (a HAR import) carries the web app's bearer token and
+// language. On a clean machine (VPS) it may be missing; the web bearer is a
+// public constant from the x.com JS bundle, so fall back to it.
+const DEFAULT_BASE = {
+  bearerToken: 'AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA',
+  language: 'ja',
+};
+const baseFile = process.env.X_SESSION_BASE || 'web-session.json';
+const old = existsSync(baseFile) ? JSON.parse(readFileSync(baseFile, 'utf8')) : DEFAULT_BASE;
 // Save the non-Headless UA: the web client sends it as `user-agent`, and x.com 403s HeadlessChrome.
 const browserUA = /Headless/.test(ua) ? ua.replace('HeadlessChrome', 'Chrome') : ua;
 const session = {
   ...old,
   auth_token: by('auth_token'),
+  authToken: by('auth_token'),
   ct0: by('ct0'),
   twid: by('twid'),
   guest_token: by('guest_token'),
+  userId,
   userAgent: browserUA,
   cookieHeader,
   loggedInAt: new Date().toISOString(),
 };
-writeFileSync('web-session-new.json', JSON.stringify(session, null, 2));
-console.log('SAVED web-session-new.json');
+const outFile = `web-session-${name}.json`;
+writeFileSync(outFile, JSON.stringify(session, null, 2), { mode: 0o600 });
+// Index of all saved accounts (no secrets beyond the token prefix).
+const idxFile = 'sessions.json';
+const idx = existsSync(idxFile) ? JSON.parse(readFileSync(idxFile, 'utf8')) : {};
+idx[name] = { file: outFile, loggedInAt: session.loggedInAt, userId, auth_token: (session.auth_token || '').slice(0, 12) + '...' };
+writeFileSync(idxFile, JSON.stringify(idx, null, 2));
+console.log(`SAVED ${outFile} (account: ${name})`);
 console.log('auth_token:', (session.auth_token || '').slice(0, 12) + '...');
 console.log('ct0:', (session.ct0 || '').slice(0, 12) + '...');
 console.log('twid:', session.twid);

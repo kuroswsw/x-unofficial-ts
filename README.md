@@ -124,6 +124,27 @@ await x.userByScreenName('X');
 - `x-client-transaction-id`（リクエストごとの bot 判定ヘッダー）は HAR から記録しません。各リクエストごとに新しいランダム値を生成して付与します。Web 版は実際のブラウザと同じ形式（70 バイトのランダムバイト列の base64）を生成します（Android 版クライアントは UUID）。
 - `capture`（自動操作の Edge を開く方式）も残していますが、自動操作ブラウザからのログインは X に一時制限されることがあります。
 
+### 複数アカウント・VPS 用ブラウザログイン（`tmp-login-browser.mjs`）
+
+実ブラウザ（Edge / Chromium）でログインしてセッションを取得するスクリプトです。セッションは**アカウントごとに `web-session-<name>.json`** で保存され、`sessions.json` に全アカウントのインデックス（ファイル名・ログイン日時・userId）が記録されます。
+
+- **自動入力モード**（ローカル推奨）: `X_ID` / `X_PASSWORD` を渡すとスクリプトがログインを代行します（`X_2FA` で 2FA 対応）。
+- **リモートモード**（ヘッドレス VPS 向け）: `X_REMOTE=1 node tmp-login-browser.mjs` で起動すると URL を表示します。それをスマホやラップトップで開くと、VPS 上のブラウザのライブスクリーンショットが表示され、タップでクリック・テキストボックスで入力してログインできます（最大10分待機、`auth_token` 取得で自動保存・終了）。
+- アカウント名（セッションファイルの `<name>`）は `X_NAME`、無い場合は `X_ID`、それも無い場合は twid から `u<userId>`。リモートモードでは `X_NAME` を渡すことを推奨します。
+- VPS では `X_BROWSER=/usr/bin/chromium` でブラウザを指定します。`X_PORT`（デフォルト 8377）・`X_HOST`（表示するアクセス URL、例: タンネル URL）で調整できます。
+
+取得したセッションを使う:
+
+```bash
+X_ACCOUNT=stderr_log node dist/cli/web.js check   # web-session-stderr_log.json を使う
+```
+
+```ts
+const x = new XWebClient({ session: 'web-session-stderr_log.json', operations: 'web-operations.json' });
+```
+
+`XWebClient` の `relogin` フック（344 自動再ログイン）からこのスクリプトを起動すれば、セッション切れもアカウントごとに自動復旧します。
+
 ### 実サーバーでの確認結果（Web 版、2026-12-05）
 
 | メソッド | 結果 |

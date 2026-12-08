@@ -11,6 +11,9 @@ session*.json
 
 # Web capture
 web-session.json
+web-session-*.json
+sessions.json
 web-operations.json
 .x-browser-profile/
+.x-browser-fresh-*/
 *.har

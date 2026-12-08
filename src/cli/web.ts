@@ -4,7 +4,10 @@
  *   node dist/cli/web.js capture   # opens an automated Edge; X may restrict logins from it
  *   node dist/cli/web.js check     # read-only calls using the captured session
  *
- * Files (gitignored): web-session.json (secret), web-operations.json, .x-browser-profile/
+ * Files (gitignored): web-session.json or web-session-<account>.json (secret),
+ * sessions.json (index of logged-in accounts), web-operations.json, .x-browser-profile/
+ * X_ACCOUNT selects the per-account session file (web-session-<account>.json);
+ * X_WEB_SESSION overrides the path entirely.
  * Output shows only status, response shape and error messages, never tokens or content.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,7 +25,7 @@ import { XWebClient } from '../web/client.js';
 import { XApiError } from '../errors.js';
 
 const [mode] = process.argv.slice(2);
-const sessionFile = process.env.X_WEB_SESSION ?? 'web-session.json';
+const sessionFile = process.env.X_WEB_SESSION ?? (process.env.X_ACCOUNT ? `web-session-${process.env.X_ACCOUNT}.json` : 'web-session.json');
 const operationsFile = process.env.X_WEB_OPERATIONS ?? 'web-operations.json';
 
 export function shape(v: unknown, depth = 0): unknown {
