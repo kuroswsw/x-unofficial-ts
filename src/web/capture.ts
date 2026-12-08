@@ -30,7 +30,7 @@ function parseJsonParam(v: string | null): Record<string, unknown> | undefined {
  * listens to the browser's own traffic to x.com and records:
  *   - the cookies / bearer / user agent the web app uses (-> sessionFile)
  *   - GraphQL queryIds + feature switches from the JS bundles and requests (-> operationsFile)
- * Per-request anti-bot headers (x-client-transaction-id etc.) are deliberately not recorded.
+ * Per-request anti-bot headers (x-client-transaction-id etc.) are deliberately not recorded; the client generates a fresh one per request.
  * Resolves when you close the browser window.
  */
 export async function captureWebSession(opts: CaptureOptions): Promise<{ session?: WebSession; ops: WebOperationSet }> {
@@ -103,7 +103,8 @@ export async function captureWebSession(opts: CaptureOptions): Promise<{ session
     if (!BUNDLE_RE.test(res.url())) return;
     try {
       const found = operationsFromBundle(await res.text());
-      for (const op of found) ops.operations[op.name] = op;
+      // Never replace an operation we already know: it may carry the real request shape from HAR/traffic.
+      for (const op of found) ops.operations[op.name] ??= op;
       if (found.length) log(`  JSバンドルから ${found.length} 件 (合計 ${Object.keys(ops.operations).length})`);
       save();
     } catch {

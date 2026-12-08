@@ -121,23 +121,26 @@ await x.userByScreenName('X');
 ```
 
 - HAR に記録されたリクエストの URL・メソッド・パラメータ構成をそのまま再現します。x.com のクライアントが変わっても、HAR を取り直せば追従できます。
-- `x-client-transaction-id` などのリクエストごとの bot 判定ヘッダーは記録も生成もしません。それを要求する操作は失敗します。
+- `x-client-transaction-id`（リクエストごとの bot 判定ヘッダー）は HAR から記録しません。各リクエストごとに新しいランダム値を生成して付与します。Web 版は実際のブラウザと同じ形式（70 バイトのランダムバイト列の base64）を生成します（Android 版クライアントは UUID）。
 - `capture`（自動操作の Edge を開く方式）も残していますが、自動操作ブラウザからのログインは X に一時制限されることがあります。
 
-### 実サーバーでの確認結果（Web 版、2026-12-03、読み取りのみ）
+### 実サーバーでの確認結果（Web 版、2026-12-05）
 
 | メソッド | 結果 |
 | --- | --- |
 | `me`（Viewer）/ `userByScreenName` / `userTweets` / `homeTimeline` / `latestTimeline` / `following` / `bookmarks` | ✓ |
 | `userLikes`（自分） | ✓ |
 | `userLikes`（他人） | ✓ ただし中身は空（いいね非公開化のため） |
-| `search` / `followers` | ✗ 404。`x-client-transaction-id` が必須で、本ライブラリは生成しない |
-| `userById` | ✗ Cloudflare の 403 でブロック |
+| `search` | ✓（GET だと空の 404。Web アプリは POST で送るので、クライアントは空 404 のとき POST にリトライする） |
+| `followers` | ✓（現在の Web アプリは `BlueVerifiedFollowers` を使う。古い `Followers` の queryId は空の 404。レスポンス形状は同じ） |
+| `userById` | ✗ Cloudflare の 403 でブロック（2026-12-05 時点でも継続） |
 | REST `/1.1/account/settings.json` | ✗ 404（Web セッションでは廃止。`me()` は Viewer に変更） |
+| `like` / `unlike` | ✓ |
+| `retweet` / `unretweet` | ✓（mutation の POST ボディは `features` / `fieldToggles` キーが空 `{}` でも必ず含める必要があり、欠落すると空の 404） |
+| `follow` / `unfollow`（REST） | ✓ |
+| `tweet` / `deleteTweet` | ✓（テスト文案は英語で投稿→削除まで確認） |
 
-| `tweet` | ✗ HTTP 200 だが投稿されない（ツイートもエラーも返らない）。`x-client-transaction-id` が必要とみられる。現在は例外を投げる |
-
-いいね・リポスト・フォローなどその他の書き込み系は未確認です。投稿と同じ理由で失敗する可能性が高いです。
+`tweet` は当初 344（1日あたりの投稿上限）→ HTTP 200 + 空の `tweet_results`（サイレント拒否）で失敗していた。原因は `x-client-transaction-id` の形式で、ブラウザは 70 バイトのランダムバイト列の base64 を送っており、UUID ではサイレント拒否されていた。base64 形式に修正して成功。
 
 ## 未検証の点
 

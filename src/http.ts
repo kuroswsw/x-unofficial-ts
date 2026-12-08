@@ -90,6 +90,8 @@ export class HttpClient {
     for (const [k, v] of Object.entries(opts.query ?? {})) if (v !== undefined) url.searchParams.set(k, String(v));
 
     const headers: Record<string, string> = { ...this.baseHeaders(), ...opts.headers };
+    // Per-request anti-bot header: real clients send a fresh random UUID with every request.
+    headers['X-Client-Transaction-Id'] = randomUUID();
     let body: string | undefined;
     if (opts.json !== undefined) {
       headers['Content-Type'] = 'application/json';

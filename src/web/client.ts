@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { XApiError, OperationNotFoundError } from '../errors.js';
 import type { WebOperation, WebOperationSet, WebSession } from './types.js';
@@ -18,8 +19,9 @@ const load = <T>(v: T | string): T => (typeof v === 'string' ? (JSON.parse(readF
 
 /**
  * Client for the x.com web app's private API, authenticated with your own
- * browser session (see `captureWebSession`). It does not generate
- * x-client-transaction-id; endpoints that require it will fail.
+ * browser session (see `captureWebSession`). Like the real web app, it sends
+ * a fresh random `x-client-transaction-id` (base64 of 70 random bytes, like
+ * the real web app) with every request.
  */
 export class XWebClient {
   readonly session: WebSession;
@@ -46,6 +48,11 @@ export class XWebClient {
       accept: '*/*',
       origin: 'https://x.com',
       referer: 'https://x.com/',
+      // Per-request anti-bot header: the web app sends a fresh base64 of 70
+      // random bytes (94 chars) with every request. Mutating requests like
+      // CreateTweet are silently rejected (200 + empty `tweet_results`) if
+      // this is not in the same format.
+      'x-client-transaction-id': randomBytes(70).toString('base64'),
     };
   }
 
@@ -59,11 +66,10 @@ export class XWebClient {
       /* non-JSON */
     }
     if (!res.ok) {
-      // X answers 404 with an empty body when an endpoint requires the per-request
-      // x-client-transaction-id anti-bot header, which this library does not generate.
+      // X answers 404 with an empty body for some unknown/mismatched GraphQL endpoints.
       const hint =
         res.status === 404 && url.pathname.includes('/graphql/') && (!text || text === '{}')
-          ? ' (this endpoint requires x-client-transaction-id, which is not supported)'
+          ? ' (empty 404: the endpoint or its request shape may have changed, or it requires a header the real client sends)'
           : '';
       throw new XApiError(`${init.method ?? 'GET'} ${url.pathname} -> HTTP ${res.status}${hint}`, res.status, data);
     }
@@ -99,13 +105,29 @@ export class XWebClient {
     const url = new URL(req.url);
     const vars = Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== undefined));
     const values: Record<string, unknown> = { variables: vars, features, fieldToggles, queryId: op.queryId, id: op.queryId, operationName: op.name };
-    const parts = Object.fromEntries(req.keys.filter(k => values[k] !== undefined).map(k => [k, values[k]]));
-    let res: { data?: T; errors?: { message: string; code?: number }[] };
+    const pick = (keys: string[]) => Object.fromEntries(keys.filter(k => values[k] !== undefined).map(k => [k, values[k]]));
+    type Res = { data?: T; errors?: { message: string; code?: number }[] };
+    // POST bodies always carry features/fieldToggles (X answers an empty 404 when the keys are
+    // missing, even if empty) and queryId, like the web app's own POSTs.
+    const doPost = (keys: string[]) => {
+      values.features ??= {};
+      values.fieldToggles ??= {};
+      return this.send<Res>(new URL(req.url), { method: 'POST', body: JSON.stringify(pick(keys)) });
+    };
+    let res: Res;
     if (req.method === 'GET') {
-      for (const [k, v] of Object.entries(parts)) url.searchParams.set(k, typeof v === 'string' ? v : JSON.stringify(v));
-      res = await this.send(url, { method: 'GET' });
+      for (const [k, v] of Object.entries(pick(req.keys))) url.searchParams.set(k, typeof v === 'string' ? v : JSON.stringify(v));
+      try {
+        res = await this.send(url, { method: 'GET' });
+      } catch (e) {
+        // Some queries (e.g. SearchTimeline) answer an empty 404 to GET; the web app sends them as POST.
+        // Retry only when no real request shape was observed: an observed GET that 404s is a genuine failure.
+        const emptyNotFound = e instanceof XApiError && e.status === 404 && (e.body === null || e.body === undefined || e.body === '');
+        if (emptyNotFound && !op.request) res = await doPost(['variables', 'features', 'fieldToggles', 'queryId']);
+        else throw e;
+      }
     } else {
-      res = await this.send(url, { method: 'POST', body: JSON.stringify(parts) });
+      res = await doPost(req.keys);
     }
     // X often answers 200 with `errors` and an empty `data` (e.g. a rejected post), so treat that as a failure too.
     if (res.errors?.length && !hasValue(res.data)) throw new XApiError(res.errors.map(e => `${e.code ?? ''} ${e.message}`.trim()).join('; '), 200, res);
@@ -152,13 +174,19 @@ export class XWebClient {
     return this.graphql('Likes', { userId: userId ?? (await this.ownUserId()), count, cursor, includePromotedContent: false, withVoice: true });
   }
   followers(userId: string, count = 20, cursor?: string) {
+    // The current web app fetches the followers tab via BlueVerifiedFollowers; the old
+    // Followers queryId answers an empty 404. Same response shape (user.followers timeline).
+    if (this.ops.operations['BlueVerifiedFollowers']) {
+      return this.graphql('BlueVerifiedFollowers', { userId, count, cursor, includePromotedContent: false, withGrokTranslatedBio: true });
+    }
     return this.graphql('Followers', { userId, count, cursor, includePromotedContent: false });
   }
   following(userId: string, count = 20, cursor?: string) {
     return this.graphql('Following', { userId, count, cursor, includePromotedContent: false });
   }
   tweetDetail(tweetId: string, cursor?: string) {
-    return this.graphql('TweetDetail', { focalTweetId: tweetId, cursor, with_rux_injections: false, includePromotedContent: false, withVoice: true });
+    // withBirdwatchNotes is now a required variable (422 GRAPHQL_VALIDATION_FAILED without it).
+    return this.graphql('TweetDetail', { focalTweetId: tweetId, cursor, with_rux_injections: false, includePromotedContent: false, withVoice: true, withBirdwatchNotes: false });
   }
   likers(tweetId: string, count = 20, cursor?: string) {
     return this.graphql('Favoriters', { tweetId, count, cursor, includePromotedContent: false });

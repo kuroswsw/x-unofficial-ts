@@ -4,7 +4,7 @@ import { oauth1Header } from '../oauth1.js';
 import { operationsFromStrings } from '../operations.js';
 import { HttpClient, newSession } from '../http.js';
 import { login } from '../login.js';
-import { LoginChallengeError } from '../errors.js';
+import { LoginChallengeError, XApiError } from '../errors.js';
 
 test('OAuth1 signature matches the RFC 5849 / Twitter docs example', () => {
   // Example from Twitter's "Creating a signature" documentation.
@@ -61,6 +61,19 @@ test('login stops on device/human verification subtasks', async () => {
   await assert.rejects(login(http, { identifier: 'me', password: 'pw' }), LoginChallengeError);
 });
 
+test('HttpClient sends a fresh X-Client-Transaction-Id UUID per request', async () => {
+  const ids: string[] = [];
+  const f = (async (_u: unknown, init?: RequestInit) => {
+    ids.push((init!.headers as any)['X-Client-Transaction-Id']);
+    return new Response(JSON.stringify({ guest_token: 'g' }), { status: 200 });
+  }) as typeof fetch;
+  const http = new HttpClient({ bearerToken: 'b' }, newSession(), undefined, f);
+  await http.activateGuest();
+  await http.activateGuest();
+  for (const id of ids) assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  assert.notEqual(ids[0], ids[1]);
+});
+
 import { operationsFromBundle } from '../web/bundle.js';
 import { XWebClient } from '../web/client.js';
 
@@ -87,6 +100,77 @@ test('XWebClient sends GET for queries with features and csrf header', async () 
   assert.equal(u.pathname, '/i/api/graphql/Q/UserByScreenName');
   assert.deepEqual(JSON.parse(u.searchParams.get('features')!), { f1: true });
   assert.equal((seen!.init!.headers as any)['x-csrf-token'], 'C');
+  // base64 of 70 random bytes: 94 base64 chars + '==' padding, like the real web app.
+  assert.match((seen!.init!.headers as any)['x-client-transaction-id'], /^[A-Za-z0-9+/]{94}==$/);
+});
+
+test('XWebClient sends a fresh x-client-transaction-id (base64 of 70 random bytes) per request', async () => {
+  const ids: string[] = [];
+  const f = (async (_u: unknown, init?: RequestInit) => {
+    ids.push((init!.headers as any)['x-client-transaction-id']);
+    return new Response(JSON.stringify({ data: {} }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { UserByScreenName: { name: 'UserByScreenName', queryId: 'Q', kind: 'query', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  await x.userByScreenName('a');
+  await x.userByScreenName('b');
+  for (const id of ids) assert.match(id, /^[A-Za-z0-9+/]{94}==$/);
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test('XWebClient retries an empty-404 GET query as POST (SearchTimeline shape)', async () => {
+  const methods: string[] = [];
+  const f = (async (_u: unknown, init?: RequestInit) => {
+    methods.push(init?.method ?? 'GET');
+    if (init?.method === 'GET') return new Response('', { status: 404 });
+    return new Response(JSON.stringify({ data: { search_by_raw_query: {} } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { SearchTimeline: { name: 'SearchTimeline', queryId: 'Q', kind: 'query', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  assert.deepEqual(await x.search('typescript'), { search_by_raw_query: {} });
+  assert.deepEqual(methods, ['GET', 'POST']);
+});
+
+test('XWebClient.followers prefers BlueVerifiedFollowers when it is in the operation set', async () => {
+  let name = '';
+  const f = (async (url: unknown) => {
+    name = new URL(String(url)).pathname.split('/').pop() ?? '';
+    return new Response(JSON.stringify({ data: { user: {} } }), { status: 200 });
+  }) as typeof fetch;
+  const ops = {
+    operations: {
+      Followers: { name: 'Followers', queryId: 'OLD', kind: 'query', featureSwitches: [], fieldToggles: [] },
+      BlueVerifiedFollowers: { name: 'BlueVerifiedFollowers', queryId: 'NEW', kind: 'query', featureSwitches: [], fieldToggles: [] },
+    } as any,
+    featureValues: {},
+    observed: {},
+  };
+  const x = new XWebClient({ session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' }, operations: ops, fetch: f });
+  await x.followers('123');
+  assert.equal(name, 'BlueVerifiedFollowers');
+});
+
+test('XWebClient mutation bodies always include features and fieldToggles, even when empty', async () => {
+  let body: any;
+  const f = (async (_u: unknown, init?: RequestInit) => {
+    body = JSON.parse(String(init!.body));
+    return new Response(JSON.stringify({ data: { create_retweet: {} } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { CreateRetweet: { name: 'CreateRetweet', queryId: 'Q', kind: 'mutation', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  await x.retweet('123');
+  assert.deepEqual(Object.keys(body).sort(), ['features', 'fieldToggles', 'queryId', 'variables']);
+  assert.deepEqual(body.features, {});
+  assert.deepEqual(body.fieldToggles, {});
 });
 
 import { importHar } from '../web/har.js';
@@ -141,4 +225,44 @@ test('XWebClient.tweet throws when X returns 200 with errors and no tweet', asyn
     fetch: f,
   });
   await assert.rejects(x.tweet('hi'), /226 automated/);
+});
+
+import { textFor } from '../login.js';
+
+test('GET that answers an empty 404 is retried as a full POST (features, fieldToggles, queryId)', async () => {
+  const calls: { method: string; url: string; body?: any }[] = [];
+  const f = (async (u: unknown, init?: RequestInit) => {
+    calls.push({ method: init!.method!, url: String(u), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    return calls.length === 1 ? new Response('', { status: 404 }) : new Response(JSON.stringify({ data: { ok: 1 } }), { status: 200 });
+  }) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { SearchTimeline: { name: 'SearchTimeline', queryId: 'S', kind: 'query', featureSwitches: [], fieldToggles: [] } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  assert.deepEqual(await x.search('ts', { count: 1 }), { ok: 1 });
+  assert.equal(calls[1]!.method, 'POST');
+  assert.equal(new URL(calls[1]!.url).search, '');
+  assert.deepEqual(Object.keys(calls[1]!.body).sort(), ['features', 'fieldToggles', 'queryId', 'variables']);
+  assert.equal(calls[1]!.body.queryId, 'S');
+});
+
+test('an observed GET that 404s is not retried as POST', async () => {
+  let n = 0;
+  const f = (async () => (n++, new Response('', { status: 404 }))) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: { operations: { UserByScreenName: { name: 'UserByScreenName', queryId: 'Q', kind: 'query', featureSwitches: [], fieldToggles: [], request: { method: 'GET', url: 'https://x.com/i/api/graphql/Q/UserByScreenName', keys: ['variables'] } } }, featureValues: {}, observed: {} },
+    fetch: f,
+  });
+  await assert.rejects(x.userByScreenName('a'), XApiError);
+  assert.equal(n, 1);
+});
+
+test('textFor routes by subtask_id only, not by prompt text', async () => {
+  const p = { identifier: 'me', password: 'pw', twoFactorCode: () => '123456', alternateIdentifier: () => 'me@example.com' };
+  assert.equal(await textFor('LoginEnterUserIdentifierSSO', { subtask_id: 'x', enter_text: { hint_text: 'Enter your code or challenge' } }, p), 'me');
+  assert.equal(await textFor('LoginTwoFactorAuthChallenge', { subtask_id: 'x', enter_text: {} }, p), '123456');
+  assert.equal(await textFor('LoginAcid', { subtask_id: 'x', enter_text: {} }, p), '123456');
+  assert.equal(await textFor('LoginEnterAlternateIdentifierSubtask', { subtask_id: 'x', enter_text: {} }, p), 'me@example.com');
 });

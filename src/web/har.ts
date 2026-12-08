@@ -6,7 +6,7 @@ import type { WebOperationSet, WebSession } from './types.js';
  * DevTools (Network tab -> "Export HAR (with sensitive data)") after logging in
  * to x.com by hand. No browser automation is involved.
  *
- * Per-request anti-bot headers (x-client-transaction-id etc.) are ignored.
+ * Per-request anti-bot headers (x-client-transaction-id etc.) are ignored; the client generates a fresh one per request.
  */
 
 interface HarHeader { name: string; value: string }

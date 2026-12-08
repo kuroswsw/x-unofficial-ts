@@ -105,9 +105,13 @@ export async function login(http: HttpClient, p: LoginParams): Promise<LoginResu
   throw new LoginFlowError('Login flow did not finish within 30 steps');
 }
 
-async function textFor(id: string, s: Subtask, p: LoginParams): Promise<string> {
-  const hint = `${id} ${JSON.stringify(s.enter_text ?? {})}`.toLowerCase();
-  if (/two_?factor|2fa|otp|code|challenge/.test(hint)) {
+/**
+ * Decide what an enter_text subtask wants from its subtask_id only. The payload's
+ * prompt/help text is free-form and may mention "code" etc. on an identifier screen.
+ */
+export async function textFor(id: string, s: Subtask, p: LoginParams): Promise<string> {
+  const hint = id.toLowerCase();
+  if (/twofactor|two_factor|2fa|otp|acid|verificationcode|confirmationcode/.test(hint)) {
     if (!p.twoFactorCode) throw new LoginFlowError(`"${id}" asks for a verification code; pass twoFactorCode`, s);
     return p.twoFactorCode();
   }
