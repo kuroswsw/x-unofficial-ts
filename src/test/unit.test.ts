@@ -346,6 +346,73 @@ test('XWebClient.tweet throws after 5 silent rejections without a relogin hook',
   assert.equal(calls, 5);
 });
 
+test('XWebClient.getTweet extracts the focal tweet from the nested timeline response', async () => {
+  const f = (async () =>
+    new Response(
+      JSON.stringify({
+        data: {
+          threaded_conversation_with_injections_v2: {
+            instructions: [
+              { type: 'TimelineClearCache', entries: [] },
+              {
+                type: 'TimelineAddEntries',
+                entries: [
+                  {
+                    content: {
+                      itemContent: {
+                        tweet_results: {
+                          result: {
+                            rest_id: '123',
+                            legacy: { full_text: 'hello', user_id_str: '42', created_at: 'Wed Dec 09 22:00:00 +0000 2026' },
+                            core: { user_results: { result: { core: { screen_name: 'someone' } } } },
+                          },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      { status: 200 },
+    )) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: {
+      operations: { TweetDetail: { name: 'TweetDetail', queryId: 'T', kind: 'query', featureSwitches: [], fieldToggles: [] } },
+      featureValues: {},
+      observed: {},
+    },
+    fetch: f,
+  });
+  const t = await x.getTweet('123');
+  assert.equal(t?.id, '123');
+  assert.equal(t?.text, 'hello');
+  assert.equal(t?.authorId, '42');
+  assert.equal(t?.author, 'someone');
+  assert.equal(t?.createdAt, 'Wed Dec 09 22:00:00 +0000 2026');
+});
+
+test('XWebClient.getTweet returns undefined for a deleted tweet (empty timeline)', async () => {
+  const f = (async () =>
+    new Response(
+      JSON.stringify({ data: { threaded_conversation_with_injections_v2: { instructions: [{ type: 'TimelineClearCache', entries: [] }] } } }),
+      { status: 200 },
+    )) as typeof fetch;
+  const x = new XWebClient({
+    session: { bearerToken: 'B', authToken: 'A', ct0: 'C', cookieHeader: '', userAgent: 'UA', capturedAt: '' },
+    operations: {
+      operations: { TweetDetail: { name: 'TweetDetail', queryId: 'T', kind: 'query', featureSwitches: [], fieldToggles: [] } },
+      featureValues: {},
+      observed: {},
+    },
+    fetch: f,
+  });
+  assert.equal(await x.getTweet('999'), undefined);
+});
+
 test('XWebClient throws 344 as-is without a relogin hook', async () => {
   const f = (async () =>
     new Response(JSON.stringify({ data: {}, errors: [{ code: 344, message: 'daily limit' }] }), { status: 200 })) as typeof fetch;

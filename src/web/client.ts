@@ -282,6 +282,27 @@ export class XWebClient {
     // withBirdwatchNotes is now a required variable (422 GRAPHQL_VALIDATION_FAILED without it).
     return this.graphql('TweetDetail', { focalTweetId: tweetId, cursor, with_rux_injections: false, includePromotedContent: false, withVoice: true, withBirdwatchNotes: false });
   }
+  /**
+   * The tweet with `tweetId`, extracted from the TweetDetail timeline
+   * response, or `undefined` if it no longer exists (deleted tweets answer
+   * with an empty timeline).
+   */
+  async getTweet(tweetId: string): Promise<{ id: string; text: string; authorId: string; author: string; createdAt: string; raw: any } | undefined> {
+    const d = await this.graphql('TweetDetail', { focalTweetId: tweetId, with_rux_injections: false, includePromotedContent: false, withVoice: true, withBirdwatchNotes: false });
+    // The tweet sits in the timeline entries (instructions[].entries[].content.itemContent),
+    // not at the top level; a thread contains several, so pick the focal one by id.
+    const entries = d?.threaded_conversation_with_injections_v2?.instructions?.flatMap((i: any) => i.entries ?? []) ?? [];
+    const r = entries.map((e: any) => e?.content?.itemContent?.tweet_results?.result).find((t: any) => t?.rest_id === tweetId);
+    if (!r) return undefined;
+    return {
+      id: r.rest_id,
+      text: r.legacy?.full_text ?? '',
+      authorId: r.legacy?.user_id_str ?? '',
+      author: r.core?.user_results?.result?.core?.screen_name ?? r.legacy?.user_id_str ?? '',
+      createdAt: r.legacy?.created_at ?? '',
+      raw: r,
+    };
+  }
   likers(tweetId: string, count = 20, cursor?: string) {
     return this.graphql('Favoriters', { tweetId, count, cursor, includePromotedContent: false });
   }
